@@ -1,0 +1,7 @@
+.env
+backups/*
+!backups/.gitkeep
+*.pem
+*.key
+*.asc
+.DS_Store

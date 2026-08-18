@@ -1,0 +1,118 @@
+# Passbolt CE stack — https://www.passbolt.com/docs/hosting/install/ce/docker/
+# Default: Postgres + Passbolt + Mailpit + automated backups, all in this stack.
+# Supabase later: point DATASOURCES_DEFAULT_URL at your project and start
+#   docker compose up -d passbolt mailpit backup
+
+name: superlocal-passwords
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-passbolt}
+      POSTGRES_USER: ${POSTGRES_USER:-passbolt}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-passbolt}
+    volumes:
+      - database_volume:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-passbolt} -d ${POSTGRES_DB:-passbolt}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - passbolt
+
+  passbolt:
+    image: passbolt/passbolt:5.14.0-1-ce
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+    environment:
+      APP_FULL_BASE_URL: ${APP_FULL_BASE_URL:-http://localhost:8080}
+      DATASOURCES_DEFAULT_DRIVER: Cake\Database\Driver\Postgres
+      DATASOURCES_DEFAULT_ENCODING: utf8
+      DATASOURCES_DEFAULT_URL: ${DATASOURCES_DEFAULT_URL:-postgres://passbolt:passbolt@db:5432/passbolt?schema=passbolt}
+      SECURITY_SALT: ${SECURITY_SALT:-change-me-salt}
+      PASSBOLT_REGISTRATION_PUBLIC: ${PASSBOLT_REGISTRATION_PUBLIC:-false}
+      PASSBOLT_SSL_FORCE: ${PASSBOLT_SSL_FORCE:-false}
+      PASSBOLT_KEY_EMAIL: ${PASSBOLT_KEY_EMAIL:-passbolt@localhost}
+      EMAIL_DEFAULT_FROM_NAME: ${EMAIL_DEFAULT_FROM_NAME:-Passbolt}
+      EMAIL_DEFAULT_FROM: ${EMAIL_DEFAULT_FROM:-passbolt@localhost}
+      EMAIL_TRANSPORT_DEFAULT_HOST: ${EMAIL_TRANSPORT_DEFAULT_HOST:-mailpit}
+      EMAIL_TRANSPORT_DEFAULT_PORT: ${EMAIL_TRANSPORT_DEFAULT_PORT:-1025}
+      EMAIL_TRANSPORT_DEFAULT_USERNAME: ${EMAIL_TRANSPORT_DEFAULT_USERNAME:-}
+      EMAIL_TRANSPORT_DEFAULT_PASSWORD: ${EMAIL_TRANSPORT_DEFAULT_PASSWORD:-}
+      EMAIL_TRANSPORT_DEFAULT_TLS: ${EMAIL_TRANSPORT_DEFAULT_TLS:-false}
+    volumes:
+      - gpg_volume:/etc/passbolt/gpg
+      - jwt_volume:/etc/passbolt/jwt
+    command:
+      [
+        "/usr/bin/wait-for.sh",
+        "-t",
+        "0",
+        "${DB_WAIT_HOST:-db}:${DB_WAIT_PORT:-5432}",
+        "--",
+        "/docker-entrypoint.sh",
+      ]
+    ports:
+      - "${PASSBOLT_HTTP_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:80/healthcheck/status.json || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      start_period: 90s
+    networks:
+      - passbolt
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    restart: unless-stopped
+    ports:
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+    networks:
+      - passbolt
+
+  backup:
+    image: postgres:16
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+      passbolt:
+        condition: service_started
+        required: false
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-passbolt}
+      POSTGRES_USER: ${POSTGRES_USER:-passbolt}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-passbolt}
+      POSTGRES_HOST: ${POSTGRES_HOST:-db}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_SCHEMA: ${POSTGRES_SCHEMA:-passbolt}
+      PGSSLMODE: ${PGSSLMODE:-disable}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_DIR: /backups
+    volumes:
+      - ./backups:/backups
+      - ./scripts/backup.sh:/usr/local/bin/backup.sh:ro
+      - ./scripts/backup-loop.sh:/usr/local/bin/backup-loop.sh:ro
+      - gpg_volume:/etc/passbolt/gpg:ro
+      - jwt_volume:/etc/passbolt/jwt:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/backup-loop.sh"]
+    networks:
+      - passbolt
+
+volumes:
+  database_volume:
+  gpg_volume:
+  jwt_volume:
+
+networks:
+  passbolt:
+    driver: bridge
